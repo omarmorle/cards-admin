@@ -129,6 +129,11 @@ por página).
   Acepta los mismos parámetros `?sort=&page=&limit=` que el inventario
   con llave.
 
+El teléfono se acepta con solo dígitos (`5215500000001`) o con el JID
+completo de WhatsApp (`5215500000001@s.whatsapp.net`): en la base se
+guarda el JID completo, pero la búsqueda acepta ambas formas y devuelve
+lo mismo. El bot (n8n) sigue llamando con el JID completo.
+
 ### Manejo de copias y usuarios desde el panel
 
 En la tabla de **Copias emitidas** cada copia tiene dos botones:

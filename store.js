@@ -119,6 +119,16 @@ function paginateArray(all, q) {
   return pageResult(all.slice(p.offset, p.offset + p.limit), all.length, p);
 }
 
+// ---- normalización de teléfono ----
+// Los teléfonos se guardan como JID completo de WhatsApp
+// ("5215615916079@s.whatsapp.net"), pero el link público usa solo
+// dígitos. Ambas formas deben encontrar al mismo usuario y sus copias.
+// Solo se normaliza al consultar; lo guardado no cambia.
+function phoneForms(phone) {
+  const base = String(phone || '').split('@')[0];
+  return [base, base + '@s.whatsapp.net'];
+}
+
 // ---- orden del inventario ----
 // rarity (default): Legendario > Épico > Raro > Común, desempate por
 // claimed_at DESC. series: nombre de serie ASC, desempate rarity DESC.
@@ -340,7 +350,7 @@ class JsonStore extends BaseStore {
     let out = this.data.copies.map(c => this._enrichCopy(c));
     if (card_id) out = out.filter(c => c.card_id === card_id);
     if (series_id) out = out.filter(c => c.series_id === series_id);
-    if (user_phone) out = out.filter(c => c.user_phone === user_phone);
+    if (user_phone) { const forms = phoneForms(user_phone); out = out.filter(c => forms.includes(c.user_phone)); }
     if (search) { const q = search.toLowerCase(); out = out.filter(c => (c.card_name + ' ' + c.code + ' ' + c.user_phone + ' ' + c.series_name).toLowerCase().includes(q)); }
     out.sort((a, b) => new Date(b.claimed_at) - new Date(a.claimed_at));
     if (page !== undefined) return paginateArray(out, { page, limit });
@@ -353,7 +363,8 @@ class JsonStore extends BaseStore {
     return paginateArray(all, { page, limit });
   }
   async getUserInventory(phone, opts = {}) {
-    const user = this.data.users.find(u => u.phone === phone) || null;
+    const forms = phoneForms(phone);
+    const user = this.data.users.find(u => forms.includes(u.phone)) || null;
     // Las desechadas ya no son parte del inventario (el panel admin usa
     // listCopies() directo y ahí sí se siguen viendo).
     const copies = (await this.listCopies({ user_phone: phone, limit: 500 }))
@@ -633,7 +644,7 @@ class PgStore extends BaseStore {
     const where = [], params = [];
     if (card_id) { params.push(card_id); where.push(`cp.card_id=$${params.length}`); }
     if (series_id) { params.push(series_id); where.push(`c.series_id=$${params.length}`); }
-    if (user_phone) { params.push(user_phone); where.push(`cp.user_phone=$${params.length}`); }
+    if (user_phone) { params.push(phoneForms(user_phone)); where.push(`cp.user_phone = ANY($${params.length}::text[])`); }
     if (search) { params.push(`%${search}%`); where.push(`(c.name ILIKE $${params.length} OR cp.code ILIKE $${params.length} OR cp.user_phone ILIKE $${params.length} OR s.name ILIKE $${params.length})`); }
     const clause = where.length ? ' WHERE ' + where.join(' AND ') : '';
     const base = `SELECT cp.*, c.name AS card_name, c.series_id, c.code AS card_code, c.team_or_group, c.rarity, c.image_url, s.name AS series_name, s.code AS series_code, s.slug AS series_slug,
@@ -670,7 +681,7 @@ class PgStore extends BaseStore {
     return pageResult(rows, total, p);
   }
   async getUserInventory(phone, opts = {}) {
-    const user = (await this.pool.query('SELECT * FROM users WHERE phone=$1', [phone])).rows[0] || null;
+    const user = (await this.pool.query('SELECT * FROM users WHERE phone = ANY($1::text[])', [phoneForms(phone)])).rows[0] || null;
     // Las desechadas ya no son parte del inventario (el panel admin usa
     // listCopies() directo y ahí sí se siguen viendo).
     const copies = (await this.listCopies({ user_phone: phone, limit: 500 }))
