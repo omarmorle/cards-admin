@@ -218,7 +218,25 @@ app.post('/api/public/trade', publicAuth, handle(async (req, res) => {
 }));
 app.get('/api/public/inventory', publicAuth, handle(async (req, res) => {
   if (!req.query.phone) return res.status(400).json({ error: 'Falta ?phone=.' });
-  res.json(await store.getUserInventory(String(req.query.phone)));
+  // Orden opcional (?sort=rarity|series|name|recent|code, default rarity)
+  // y paginado opcional (?page=&limit=): sin ellos devuelve TODO como
+  // siempre (los llamadores actuales, como n8n, no se rompen); con ellos
+  // se agregan total, page, limit y pages.
+  res.json(await store.getUserInventory(String(req.query.phone), { sort: req.query.sort, page: req.query.page, limit: req.query.limit }));
+}));
+// Inventario público por persona, SIN x-api-key: la página pública es
+// para compartir el link. Devuelve lo mismo que /api/public/inventory
+// más { user: { phone, display_name } } y el link canónico para compartir
+// (host inventario.omarmoreno.dev, mismo contenedor).
+const PUBLIC_INV_BASE = (process.env.PUBLIC_BASE_URL || 'https://inventario.omarmoreno.dev').replace(/\/$/, '');
+function publicInvUrl(phone) { return `${PUBLIC_INV_BASE}/inv/${encodeURIComponent(phone)}`; }
+app.get('/api/inv/:phone', handle(async (req, res) => {
+  const phone = String(req.params.phone || '');
+  const out = await store.getUserInventory(phone, { sort: req.query.sort, page: req.query.page, limit: req.query.limit });
+  const user = out.user
+    ? { phone: out.user.phone, display_name: out.user.display_name || '' }
+    : { phone, display_name: '' };
+  res.json({ ...out, user, url: publicInvUrl(phone) });
 }));
 // Drop pendiente de un grupo, directo de la BD: para que el !claim ya no
 // dependa de los datos estáticos de n8n. Devuelve { drop } con el drop
@@ -231,6 +249,11 @@ app.get('/api/public/pending-drop', publicAuth, handle(async (req, res) => {
 
 // ---- frontend estático ----
 app.use(express.static(path.join(__dirname, 'public')));
+// Página pública del inventario personal (/inv/:phone, con fallback a
+// ?phone=). Funciona en admin.omarmoreno.dev y en
+// inventario.omarmoreno.dev porque es el mismo contenedor; el host
+// canónico para compartir es inventario.
+app.get(['/inv', '/inv/:phone'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'inv.html')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 // ---- errores ----

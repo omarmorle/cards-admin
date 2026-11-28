@@ -101,10 +101,33 @@ UPDATE cards SET code='MUS' WHERE name='Muse' AND code IS NULL;
 
 **Dónde se ve el código:** en el texto del `!roll` y del `!claim`, en
 las respuestas de `!gift`, `!trade` y `!scrap`, en el `!inv`, en la
-tabla de Copias del panel y en el inventario de cada usuario. La API
+tabla de Copias del panel, en el inventario de cada usuario y en la
+página pública de inventario. La API
 también lo devuelve: `POST /api/public/roll` trae `code` y `global_n`,
 y las copias enriquecidas (`claim`, `gift`, `scrap`, `trade`,
 `inventory`, lista de Copias) traen el campo `code`.
+
+### Página pública de inventario
+
+Cada persona puede ver su inventario completo en un link personal:
+
+`https://inventario.omarmoreno.dev/inv/5215500000001`
+
+Es una página pública por diseño (el link es para compartirse). La
+sirve el mismo contenedor de cards-admin, así que funciona tanto en
+`inventario.omarmoreno.dev` como en `admin.omarmoreno.dev` (el host
+canónico para compartir es `inventario`). Las fotos son URLs relativas
+(`/uploads/...`), así cargan igual en ambos hosts. Es responsive
+(mobile-first) y permite ordenar el inventario y paginarlo (12 cartas
+por página).
+
+- `GET /inv/:phone` → la página (el teléfono también se puede pasar
+  como `?phone=`).
+- `GET /api/inv/:phone` → el inventario en JSON, **sin `x-api-key`**
+  (público por diseño). Devuelve `{ user: { phone, display_name },
+  copies, url }` donde `url` es el link canónico para compartir.
+  Acepta los mismos parámetros `?sort=&page=&limit=` que el inventario
+  con llave.
 
 ### Manejo de copias y usuarios desde el panel
 
@@ -333,6 +356,19 @@ Ver el detalle y los nodos en `n8n/roll-claim-notes.md`. Resumen:
   copias quedan con `status: 'traded'` y se registran dos transacciones
   `trade` (una por copia). Devuelve `{ copy_a, copy_b, card_a, card_b }`.
 - `GET /api/public/inventory?phone=...` → copias de ese usuario con su Serie n/m y su `code`.
+  Orden opcional `?sort=`: `rarity` (default, Legendario > Épico > Raro
+  > Común, desempate por fecha de reclamo), `series` (nombre de serie,
+  desempate rareza), `name` (nombre de carta), `recent` (más recientes)
+  o `code` (por código). Paginado opcional `?page=&limit=`: sin ellos
+  devuelve TODO como siempre; con ellos devuelve solo la página y
+  agrega `total`, `page`, `limit` y `pages`. Cada item trae nombre de
+  carta, `team_or_group`, rareza, `image_url` (relativa, ej.
+  `/uploads/x.webp`), Serie n/m, `global_n`, `code`, `claimed_at` y
+  nombre, slug e id de la serie.
+- `GET /api/inv/:phone` → lo mismo que el anterior, **sin `x-api-key`**,
+  más `{ user: { phone, display_name } }` y el link canónico `url`
+  (`https://inventario.omarmoreno.dev/inv/<teléfono>`). Es lo que usa
+  la página pública `/inv/:phone`.
 - `GET /api/public/pending-drop?group_jid=...` → `{ drop }` con el drop
   pendiente más reciente de ese grupo (enriquecido con carta, `code`,
   `serie: "n/m"`, `global_n` y `expires_at`) o `{ drop: null }` si no

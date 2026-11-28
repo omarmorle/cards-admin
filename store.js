@@ -119,6 +119,47 @@ function paginateArray(all, q) {
   return pageResult(all.slice(p.offset, p.offset + p.limit), all.length, p);
 }
 
+// ---- orden del inventario ----
+// rarity (default): Legendario > Épico > Raro > Común, desempate por
+// claimed_at DESC. series: nombre de serie ASC, desempate rarity DESC.
+// name: nombre de carta ASC. recent: claimed_at DESC. code: code ASC.
+// Un valor de sort no reconocido cae en rarity.
+const RARITY_RANK = { 'Legendario': 4, 'Épico': 3, 'Raro': 2, 'Común': 1 };
+function sortInventoryCopies(copies, sort) {
+  const arr = [...copies];
+  const byClaimedDesc = (a, b) => new Date(b.claimed_at) - new Date(a.claimed_at);
+  const byRarityDesc = (a, b) => (RARITY_RANK[b.rarity] || 0) - (RARITY_RANK[a.rarity] || 0);
+  switch (sort) {
+    case 'series':
+      arr.sort((a, b) => (a.series_name || '').localeCompare(b.series_name || '', 'es') || byRarityDesc(a, b) || byClaimedDesc(a, b));
+      break;
+    case 'name':
+      arr.sort((a, b) => (a.card_name || '').localeCompare(b.card_name || '', 'es') || byClaimedDesc(a, b));
+      break;
+    case 'recent':
+      arr.sort(byClaimedDesc);
+      break;
+    case 'code':
+      arr.sort((a, b) => (a.code || '').localeCompare(b.code || ''));
+      break;
+    case 'rarity':
+    default:
+      arr.sort((a, b) => byRarityDesc(a, b) || byClaimedDesc(a, b));
+      break;
+  }
+  return arr;
+}
+// Respuesta del inventario con orden y paginado opcional. Sin page/limit
+// se devuelve la lista completa como siempre (los llamadores actuales,
+// como n8n, no se rompen); con ellos, copies es la página y se agregan
+// total, page, limit y pages.
+function inventoryResult(user, copies, { sort, page, limit } = {}) {
+  const sorted = sortInventoryCopies(copies, sort);
+  if (!pageWanted({ page, limit })) return { user, copies: sorted };
+  const p = pageParams({ page, limit });
+  return { user, copies: sorted.slice(p.offset, p.offset + p.limit), total: sorted.length, page: p.page, limit: p.limit, pages: Math.max(1, Math.ceil(sorted.length / p.limit)) };
+}
+
 class BaseStore {
   async expireDrops() { /* implementado en cada modo */ }
   async issuedCount(cardId) { throw new Error('not implemented'); }
@@ -293,7 +334,7 @@ class JsonStore extends BaseStore {
     const code = cp.code || (cp.global_n != null
       ? buildCopyCode(fallbackSeriesCode(series), fallbackCardCode(card), cp.global_n, cp.serial_n)
       : '');
-    return { ...cp, card_name: card.name || '', series_name: series.name || '', series_id: card.series_id || '', team_or_group: card.team_or_group || '', rarity: card.rarity || '', image_url: card.image_url || '', serie: `${cp.serial_n}/${cp.serial_m}`, code };
+    return { ...cp, card_name: card.name || '', series_name: series.name || '', series_slug: series.slug || '', series_id: card.series_id || '', team_or_group: card.team_or_group || '', rarity: card.rarity || '', image_url: card.image_url || '', serie: `${cp.serial_n}/${cp.serial_m}`, code };
   }
   async listCopies({ series_id, card_id, user_phone, search, limit = 200, page } = {}) {
     let out = this.data.copies.map(c => this._enrichCopy(c));
@@ -311,13 +352,15 @@ class JsonStore extends BaseStore {
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     return paginateArray(all, { page, limit });
   }
-  async getUserInventory(phone) {
+  async getUserInventory(phone, opts = {}) {
     const user = this.data.users.find(u => u.phone === phone) || null;
     // Las desechadas ya no son parte del inventario (el panel admin usa
     // listCopies() directo y ahí sí se siguen viendo).
     const copies = (await this.listCopies({ user_phone: phone, limit: 500 }))
       .filter(c => c.status !== 'scrapped');
-    return { user, copies };
+    // image_url queda RELATIVA (ej. /uploads/x.webp) para que las fotos
+    // carguen igual en admin.omarmoreno.dev y en inventario.omarmoreno.dev.
+    return inventoryResult(user, copies, opts);
   }
   async claim({ drop_id, phone, display_name }) {
     await this.expireDrops();
@@ -593,7 +636,7 @@ class PgStore extends BaseStore {
     if (user_phone) { params.push(user_phone); where.push(`cp.user_phone=$${params.length}`); }
     if (search) { params.push(`%${search}%`); where.push(`(c.name ILIKE $${params.length} OR cp.code ILIKE $${params.length} OR cp.user_phone ILIKE $${params.length} OR s.name ILIKE $${params.length})`); }
     const clause = where.length ? ' WHERE ' + where.join(' AND ') : '';
-    const base = `SELECT cp.*, c.name AS card_name, c.series_id, c.code AS card_code, c.team_or_group, c.rarity, c.image_url, s.name AS series_name, s.code AS series_code,
+    const base = `SELECT cp.*, c.name AS card_name, c.series_id, c.code AS card_code, c.team_or_group, c.rarity, c.image_url, s.name AS series_name, s.code AS series_code, s.slug AS series_slug,
                  (cp.serial_n || '/' || cp.serial_m) AS serie
                  FROM copies cp JOIN cards c ON c.id=cp.card_id JOIN series s ON s.id=c.series_id`;
     const withCode = (rows) => rows.map(r => ({
@@ -626,13 +669,15 @@ class PgStore extends BaseStore {
     const rows = (await this.pool.query(sql + ' ORDER BY u.created_at DESC LIMIT $1 OFFSET $2', [p.limit, p.offset])).rows;
     return pageResult(rows, total, p);
   }
-  async getUserInventory(phone) {
+  async getUserInventory(phone, opts = {}) {
     const user = (await this.pool.query('SELECT * FROM users WHERE phone=$1', [phone])).rows[0] || null;
     // Las desechadas ya no son parte del inventario (el panel admin usa
     // listCopies() directo y ahí sí se siguen viendo).
     const copies = (await this.listCopies({ user_phone: phone, limit: 500 }))
       .filter(c => c.status !== 'scrapped');
-    return { user, copies };
+    // image_url queda RELATIVA (ej. /uploads/x.webp) para que las fotos
+    // carguen igual en admin.omarmoreno.dev y en inventario.omarmoreno.dev.
+    return inventoryResult(user, copies, opts);
   }
   // Enriquecer una fila de copies con los datos de su carta y serie.
   async _enrichPgCopy(row) {
@@ -641,7 +686,7 @@ class PgStore extends BaseStore {
     const code = row && (row.code || (row.global_n != null
       ? buildCopyCode(fallbackSeriesCode(series), fallbackCardCode(card), row.global_n, row.serial_n)
       : ''));
-    return { ...row, card_name: card?.name || '', series_name: series?.name || '', team_or_group: card?.team_or_group || '', rarity: card?.rarity || '', image_url: card?.image_url || '', serie: `${row.serial_n}/${row.serial_m}`, code };
+    return { ...row, card_name: card?.name || '', series_name: series?.name || '', series_slug: series?.slug || '', team_or_group: card?.team_or_group || '', rarity: card?.rarity || '', image_url: card?.image_url || '', serie: `${row.serial_n}/${row.serial_m}`, code };
   }
   async claim({ drop_id, phone, display_name }) {
     const client = await this.pool.connect();
