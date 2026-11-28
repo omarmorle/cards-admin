@@ -95,6 +95,10 @@ ALTER TABLE copies ADD COLUMN IF NOT EXISTS global_n INTEGER;
 ALTER TABLE copies ADD COLUMN IF NOT EXISTS code TEXT;
 ALTER TABLE drops ADD COLUMN IF NOT EXISTS global_n INTEGER;
 ALTER TABLE drops ADD COLUMN IF NOT EXISTS code TEXT;
+-- ID del mensaje de WhatsApp con el que se envió el roll (lo anota n8n
+-- vía POST /api/public/drop-message). Sirve para reclamar reaccionando
+-- a ese mensaje: el !claim busca el drop por message_id.
+ALTER TABLE drops ADD COLUMN IF NOT EXISTS message_id TEXT;
 -- Base para el daily (futuro !daily): cuándo reclamó el usuario su
 -- última recompensa diaria. NULL = nunca. Todavía no hay endpoint ni
 -- comando que lo use; el !daily futuro leería y actualizaría este campo.

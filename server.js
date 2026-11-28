@@ -7,7 +7,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { createStore } = require('./store');
+const { createStore, DROP_TTL_MS } = require('./store');
 
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const DATA_DIR = process.env.DATA_DIR || '/data';
@@ -41,7 +41,7 @@ function handle(fn) {
 // ---- salud / info ----
 app.get('/api/health', handle(async (req, res) => {
   const stats = await store.stats();
-  res.json({ ok: true, mode: store.mode, stats, drop_ttl_minutes: 5 });
+  res.json({ ok: true, mode: store.mode, stats, drop_ttl_seconds: Math.round(DROP_TTL_MS / 1000) });
 }));
 
 // ---- login admin ----
@@ -242,9 +242,21 @@ app.get('/api/inv/:phone', handle(async (req, res) => {
 // dependa de los datos estáticos de n8n. Devuelve { drop } con el drop
 // pendiente más reciente del grupo (enriquecido con carta, code, serie,
 // global_n y expires_at) o { drop: null } si no hay ninguno vigente.
+// ?code= reclama una carta concreta por su código (ej. LMXVEG423) y
+// ?message_id= el drop del mensaje del roll al que se reaccionó; en
+// ambos casos se exige el mismo grupo y que siga pendiente y vigente.
 app.get('/api/public/pending-drop', publicAuth, handle(async (req, res) => {
   if (!req.query.group_jid) return res.status(400).json({ error: 'Falta ?group_jid=.' });
-  res.json({ drop: await store.pendingDrop(String(req.query.group_jid)) });
+  res.json({ drop: await store.pendingDrop(String(req.query.group_jid), { code: req.query.code, messageId: req.query.message_id }) });
+}));
+// Anota el ID del mensaje de WhatsApp con el que se envió el roll, para
+// poder reclamar reaccionando a ese mensaje. El workflow llama aquí
+// justo después de enviar el roll (la respuesta de Evolution trae el
+// ID). 404 si el drop no existe, 409 si ya no está pendiente.
+app.post('/api/public/drop-message', publicAuth, handle(async (req, res) => {
+  const { drop_id, message_id } = req.body || {};
+  if (!drop_id || !message_id) return res.status(400).json({ error: 'Faltan drop_id y message_id.' });
+  res.json({ drop: await store.setDropMessage(drop_id, message_id) });
 }));
 
 // ---- frontend estático ----

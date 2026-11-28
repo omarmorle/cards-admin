@@ -181,8 +181,13 @@ cartas disponibles y sin agotar):
 
 Con solo Común/Raro/Épico queda 50 / 33 / 17, como el deck actual de n8n.
 Primero se sortea la rareza con esos pesos y luego una carta al azar de
-esa rareza. Un drop vive **5 minutos**: si nadie escribe `!claim` en ese
-tiempo, vence y su número vuelve a estar disponible.
+esa rareza. Un drop vive **40 segundos**: si nadie escribe `!claim` en ese
+tiempo, vence y su número vuelve a estar disponible. El reclamo puede ser
+el drop más reciente del grupo (`!claim` a secas), una carta concreta por
+su código (`!claim LMXVEG423`) o reaccionando al mensaje del roll (n8n
+anota el ID de ese mensaje en el drop y el `!claim` lo busca por él). El
+cableado de esas dos formas en n8n es trabajo aparte: la API ya las
+soporta, pero el flujo todavía no las usa.
 
 ## Datos de ejemplo
 
@@ -379,7 +384,15 @@ Ver el detalle y los nodos en `n8n/roll-claim-notes.md`. Resumen:
   `serie: "n/m"`, `global_n` y `expires_at`) o `{ drop: null }` si no
   hay ninguno vigente. Sirve para que el `!claim` busque el drop
   directo en la BD en vez de depender de los datos estáticos de n8n.
-  Falta `group_jid` → 400.
+  Falta `group_jid` → 400. Con `?code=LMXVEG423` devuelve solo el drop
+  pendiente con ese código (normalizado, sin importar mayúsculas o
+  espacios) y con `?message_id=...` solo el drop enviado con ese
+  mensaje de WhatsApp; en ambos casos se exige el mismo grupo. Sin
+  filtros devuelve el más reciente del grupo.
+- `POST /api/public/drop-message` `{ drop_id, message_id }` → anota el
+  ID del mensaje de WhatsApp con el que se envió el roll (lo llama n8n
+  justo después de enviarlo). 404 si el drop no existe, 409 si ya no
+  está pendiente.
 - `GET /api/public/series` y `GET /api/public/cards?series_id=&rarity=` → catálogo (series y cartas traen su `code`).
 
 ### Qué significa `copies.status`

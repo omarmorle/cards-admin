@@ -13,7 +13,7 @@ const crypto = require('crypto');
 
 const RARITIES = ['Común', 'Raro', 'Épico', 'Legendario'];
 const BASE_WEIGHTS = { 'Común': 50, 'Raro': 33, 'Épico': 15, 'Legendario': 2 };
-const DROP_TTL_MS = 5 * 60 * 1000; // un drop vive 5 minutos para reclamarlo
+const DROP_TTL_MS = 40 * 1000; // un drop vive 40 segundos para reclamarlo
 
 function uid() { return crypto.randomUUID(); }
 function slugify(s) {
@@ -216,6 +216,10 @@ class BaseStore {
     const drop = {
       id: uid(), card_id: card.id, serial_n: n, serial_m: card.max_copies, global_n: globalN, code,
       group_jid: group_jid || '', rolled_by_phone: rolled_by_phone || '',
+      // ID del mensaje de WhatsApp del roll (lo anota n8n después de
+      // enviarlo, vía POST /api/public/drop-message). Sirve para reclamar
+      // reaccionando a ese mensaje. null = aún no anotado.
+      message_id: null,
       status: 'pending', created_at: now.toISOString(),
       expires_at: new Date(now.getTime() + DROP_TTL_MS).toISOString(),
     };
@@ -500,13 +504,34 @@ class JsonStore extends BaseStore {
   // Drop pendiente de un grupo, directo de la BD (para que el !claim ya
   // no dependa de los datos estáticos de n8n). Primero expira los
   // vencidos, como ya hace el roll. null si no hay ninguno vigente.
-  async pendingDrop(groupJid) {
+  // opts { code, messageId }: si vienen, el drop además debe coincidir
+  // con ese código (normalizado, ej. LMXVEG423) o con ese ID de mensaje
+  // de WhatsApp; así !claim <código> o la reacción al mensaje del roll
+  // reclaman una carta concreta aunque haya otro roll después. En ambos
+  // casos se sigue exigiendo el mismo grupo, status 'pending' y no
+  // vencido; sin filtros devuelve el más reciente del grupo.
+  async pendingDrop(groupJid, opts = {}) {
     await this.expireDrops();
     const now = new Date();
+    const code = opts.code ? normalizeCode(opts.code) : '';
+    const messageId = opts.messageId ? String(opts.messageId) : '';
     const pending = this.data.drops
-      .filter(d => d.status === 'pending' && d.group_jid === groupJid && new Date(d.expires_at) > now)
+      .filter(d => d.status === 'pending' && d.group_jid === groupJid && new Date(d.expires_at) > now
+        && (!code || normalizeCode(d.code || '') === code)
+        && (!messageId || (d.message_id || '') === messageId))
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     return pending.length ? this._enrichDrop(pending[0]) : null;
+  }
+  // Anota el ID del mensaje de WhatsApp con el que se envió el roll.
+  // Solo en un drop pendiente: 404 si no existe, 409 si ya no está
+  // pendiente (reclamado o vencido). Devuelve el drop enriquecido.
+  async setDropMessage(dropId, messageId) {
+    const drop = this.data.drops.find(d => d.id === dropId);
+    if (!drop) { const e = new Error('Ese drop no existe.'); e.status = 404; throw e; }
+    if (drop.status !== 'pending') { const e = new Error('Ese drop ya no está pendiente.'); e.status = 409; throw e; }
+    drop.message_id = String(messageId);
+    this._save();
+    return this._enrichDrop(drop);
   }
   async seedIfEmpty(seed) {
     if (this.data.series.length) return { seeded: false };
@@ -554,9 +579,9 @@ class PgStore extends BaseStore {
   }
   async _saveDrop(drop) {
     await this.pool.query(
-      `INSERT INTO drops(id, card_id, serial_n, serial_m, global_n, code, group_jid, rolled_by_phone, status, created_at, expires_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$10)`,
-      [drop.id, drop.card_id, drop.serial_n, drop.serial_m, drop.global_n, drop.code || null, drop.group_jid, drop.rolled_by_phone, drop.created_at, drop.expires_at]);
+      `INSERT INTO drops(id, card_id, serial_n, serial_m, global_n, code, group_jid, rolled_by_phone, message_id, status, created_at, expires_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11)`,
+      [drop.id, drop.card_id, drop.serial_n, drop.serial_m, drop.global_n, drop.code || null, drop.group_jid, drop.rolled_by_phone, drop.message_id || null, drop.created_at, drop.expires_at]);
   }
   async stats() {
     const q = async (sql) => (await this.pool.query(sql)).rows[0].n;
@@ -868,16 +893,26 @@ class PgStore extends BaseStore {
   // Drop pendiente de un grupo, directo de la BD (para que el !claim ya
   // no dependa de los datos estáticos de n8n). Primero expira los
   // vencidos, como ya hace el roll. null si no hay ninguno vigente.
-  async pendingDrop(groupJid) {
+  // opts { code, messageId }: si vienen, el drop además debe coincidir
+  // con ese código (normalizado, ej. LMXVEG423) o con ese ID de mensaje
+  // de WhatsApp; así !claim <código> o la reacción al mensaje del roll
+  // reclaman una carta concreta aunque haya otro roll después. En ambos
+  // casos se sigue exigiendo el mismo grupo, status 'pending' y no
+  // vencido; sin filtros devuelve el más reciente del grupo.
+  async pendingDrop(groupJid, opts = {}) {
     await this.expireDrops();
+    const where = [`d.group_jid=$1`, `d.status='pending'`, `d.expires_at > NOW()`];
+    const params = [groupJid];
+    if (opts.code) { params.push(normalizeCode(opts.code)); where.push(`d.code=$${params.length}`); }
+    if (opts.messageId) { params.push(String(opts.messageId)); where.push(`d.message_id=$${params.length}`); }
     const r = await this.pool.query(
       `SELECT d.*, c.name AS card_name, c.series_id, c.code AS card_code, c.team_or_group, c.rarity, c.image_url,
               s.name AS series_name, s.code AS series_code,
               (d.serial_n || '/' || d.serial_m) AS serie
        FROM drops d JOIN cards c ON c.id=d.card_id JOIN series s ON s.id=c.series_id
-       WHERE d.group_jid=$1 AND d.status='pending' AND d.expires_at > NOW()
+       WHERE ${where.join(' AND ')}
        ORDER BY d.created_at DESC LIMIT 1`,
-      [groupJid]);
+      params);
     const row = r.rows[0];
     if (!row) return null;
     return {
@@ -886,6 +921,17 @@ class PgStore extends BaseStore {
         ? buildCopyCode(fallbackSeriesCode({ code: row.series_code, name: row.series_name }), fallbackCardCode({ code: row.card_code, name: row.card_name }), row.global_n, row.serial_n)
         : ''),
     };
+  }
+  // Anota el ID del mensaje de WhatsApp con el que se envió el roll.
+  // Solo en un drop pendiente: 404 si no existe, 409 si ya no está
+  // pendiente (reclamado o vencido). Devuelve el drop enriquecido
+  // (vía pendingDrop por id de mensaje, con el mismo grupo del drop).
+  async setDropMessage(dropId, messageId) {
+    const cur = (await this.pool.query('SELECT group_jid, status FROM drops WHERE id=$1', [dropId])).rows[0];
+    if (!cur) { const e = new Error('Ese drop no existe.'); e.status = 404; throw e; }
+    if (cur.status !== 'pending') { const e = new Error('Ese drop ya no está pendiente.'); e.status = 409; throw e; }
+    await this.pool.query('UPDATE drops SET message_id=$2 WHERE id=$1', [dropId, String(messageId)]);
+    return this.pendingDrop(cur.group_jid, { messageId });
   }
   async seedIfEmpty(seed) {
     const n = (await this.pool.query('SELECT COUNT(*)::int AS n FROM series')).rows[0].n;
